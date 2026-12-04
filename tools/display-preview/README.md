@@ -28,12 +28,6 @@ From Windows PowerShell with Ubuntu installed in WSL, run the same script.
 wsl -d Ubuntu-24.04 --exec python3 tools/display-preview/capture.py
 ```
 
-If the Ubuntu linker reports missing shared `libm.so.6` or `libmvec.so.1` and the static development libraries are installed, the same capture can link statically.
-
-```powershell
-wsl -d Ubuntu-24.04 --exec env LDFLAGS=-static python3 tools/display-preview/capture.py
-```
-
 CYD captures go to `docs/screenshots/`. The optional `--board lilygo-s3` target writes three 320 × 170 captures to `tools/display-preview/output/lilygo-s3/`. Use `--output <directory>` to override the destination and `--cxx clang++` to select another compiler. The build and raw frames use a temporary directory.
 
 To inspect quote layout, pass `--quote-case missing` or `--quote-case wide`. Both Mining and Price receive the same formatted monitor value. These cases write to `tools/display-preview/output/<board>/<case>/`.

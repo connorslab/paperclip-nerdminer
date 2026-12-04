@@ -1,59 +1,44 @@
 # Paperclip XBT NerdMiner
 
-ESP32 firmware for mining Bitcoin BLAKE2b (XBT) on Paperclip Pool. The miner works on the pool's Sia-format BLAKE2b jobs over Stratum V1. On supported displays, the navy and orange dashboard shows local mining activity and the XBT/USD price from [xbt.live](https://xbt.live/).
+Mine Bitcoin BLAKE2b (XBT) on an ESP32 with [Paperclip Pool](https://pool.paperclip-xbt.xyz/). On the classic 2.8-inch Cheap Yellow Display (CYD), the mining screen shows the board’s hashrate, accepted shares, best difficulty, and the XBT/USD price from [xbt.live](https://xbt.live/).
 
-## Display preview
+![CYD mining screen showing local hashrate and XBT/USD](docs/screenshots/cyd-mining.png)
 
-| Wi-Fi setup | Mining | XBT/USD price |
-| --- | --- | --- |
-| ![Wi-Fi setup](docs/screenshots/cyd-setup.png) | ![Mining dashboard](docs/screenshots/cyd-mining.png) | ![XBT price](docs/screenshots/cyd-price.png) |
+The preview uses sample values rendered at the CYD’s native 320 × 240 resolution. Tap the left or right half of the screen to change pages. [View all seven screens](tools/display-preview/README.md).
 
-The reference board is the 2.8-inch ESP32-2432S028R Cheap Yellow Display (CYD). These native 320 × 240 landscape captures use its firmware display driver with sample telemetry. The mining screen shows local hashrate and the XBT/USD quote in its upper-right corner. Tap the right or left half of the touchscreen to cycle through pages. [Reproduce the captures](tools/display-preview/README.md).
+## Flash your board
 
-## Install
+1. Choose your board below and download its **factory** image from the [firmware release](https://github.com/connorslab/paperclip-nerdminer/releases/latest). The classic and two-USB CYDs have separate builds.
+2. Connect the board over USB. Use esptool to write the factory image at address `0x0`. Substitute your serial port and the filename for your board. The release includes a `SHA256SUMS` file for verifying downloads.
 
-Choose the image that matches the board. The USB connector alone doesn't identify the model.
-
-| PlatformIO environment | Hardware |
+| Board | PlatformIO environment |
 | --- | --- |
-| `ESP32-2432S028R` | Classic 2.8-inch CYD, 320 × 240 landscape |
-| `ESP32_2432S028_2USB` | Two-USB 2.8-inch CYD variant |
-| `NerdminerV2` | Original LilyGO T-Display-S3 NerdMiner with 320 × 170 LCD |
-| `ESP32-devKitv1` | Classic ESP32 DevKit, headless |
-| `ESP32-C3-super-mini` | ESP32-C3 Super Mini, headless |
+| Classic 2.8-inch CYD, 320 × 240 | `ESP32-2432S028R` |
+| Two-USB 2.8-inch CYD | `ESP32_2432S028_2USB` |
+| LilyGO T-Display-S3, 320 × 170 | `NerdminerV2` |
+| Classic ESP32 DevKit, headless | `ESP32-devKitv1` |
+| ESP32-C3 Super Mini, headless | `ESP32-C3-super-mini` |
 
-The [private releases](https://github.com/connorslab/paperclip-nerdminer/releases) include a factory image for each listed environment. A factory image contains the bootloader, partition table, boot selection data and application. For a first install, flash the matching `*-factory.bin` at address `0x0` using Espressif's esptool. With esptool 4.x, for example:
-
-```sh
-esptool.py --port /dev/ttyACM0 write_flash 0x0 paperclip-xbt-ESP32-2432S028R-factory.bin
-```
-
-Use the serial port shown by your system. On Windows it will usually be a name such as `COM5`. You can also build and flash directly with PlatformIO:
+Example for the classic CYD with esptool 4.x on Windows (on Linux, use a port such as `/dev/ttyUSB0`).
 
 ```sh
-python -m pip install platformio==6.1.19
-pio run -e ESP32-2432S028R -t upload
-pio device monitor --baud 115200
+esptool.py --port COM5 write_flash 0x0 paperclip-xbt-ESP32-2432S028R-factory.bin
 ```
 
-## Connect a miner
+## Connect to the pool
 
-1. Power on the miner. Join the **Paperclip-XBT** Wi-Fi network using the setup password **MineYourCoins**.
-2. Open `http://192.168.4.1` if the setup portal doesn't appear. Select your 2.4 GHz Wi-Fi network and enter its password.
-3. Enter **your own XBT payout address**. You can append a worker name, for example `<your-address>.desk`. The default Stratum host is `pool.paperclip-xbt.xyz`, port `3333`, pool password `x`. Save the settings.
-4. Use the serial monitor or the device display to check for incoming jobs and local hashrate. Once a share is accepted, you can look up the payout address on the [pool dashboard](https://pool.paperclip-xbt.xyz/).
+1. Restart the board and join its **Paperclip-XBT** Wi-Fi network. The setup password is `MineYourCoins`.
+2. Open `http://192.168.4.1`, choose your 2.4 GHz Wi-Fi network, and enter its password.
+3. Enter your **public XBT payout address**. To name the worker, append a suffix such as `.desk`. The default host is `pool.paperclip-xbt.xyz`, port `3333`, with pool password `x`. Save the settings.
+4. Check the display or the 115200-baud serial monitor for pool jobs and local hashrate.
 
-The fork keeps pool settings in `/paperclip-xbt.json`, separate from the upstream BTC configuration. Never enter a seed phrase or private key. The device only needs the public payout address.
+The miner supports the pool’s Sia-format Stratum V1 jobs. Paperclip’s public endpoint also serves ASICs. At share difficulty 16,384, an accepted share takes about 70 trillion hashes on average. An ESP32 can show a steady local hashrate and zero accepted shares for a long time. [Pool connection guide](https://pool.paperclip-xbt.xyz/connect/).
 
-### What to expect at ESP32 speeds
+## Price and chain data
 
-Hashrate measures work done by the ESP32. Accepted shares count only work that meets the pool's assigned difficulty. The public endpoint serves ASIC miners and can take a very long time to credit a share from an ESP32. For example, at a difficulty of 16,384, the mean work per share is about 70 trillion hashes. Mining and receiving new jobs can be working correctly while the share counter reads zero.
+The display refreshes the [xbt.live snapshot](https://xbt.live/api/snapshot) over HTTPS once a minute. It shows `--` when a quote is unavailable or more than two minutes old. Mining continues independently of the price feed.
 
-### Price and chain data
-
-The miner reads the [xbt.live snapshot](https://xbt.live/api/snapshot) over HTTPS. A background task refreshes the quote once a minute. The display shows `--` while waiting for a valid quote, after a failed request, or when the source is more than two minutes old. The board needs an accurate clock to verify the server's certificate. Price-feed outages do not change the mining target or pool connection.
-
-## Build from source
+## Build and verify
 
 ```sh
 git clone https://github.com/connorslab/paperclip-nerdminer.git
@@ -62,8 +47,10 @@ python -m pip install platformio==6.1.19
 pio run -e ESP32-2432S028R
 ```
 
-Find the images under `firmware/ESP32-2432S028R/`. Use the factory image to install, or `pio run -e <environment> -t upload` for a board-aware upload. Board definitions and hardware-specific dependencies are in `platformio.ini`.
+PlatformIO writes the images to `firmware/ESP32-2432S028R/`. To flash directly, run `pio run -e ESP32-2432S028R -t upload`. Substitute another environment from the table for a different board.
 
-## Origins
+All five release targets compiled for v0.1.0. The mining tests replay captured pool jobs and known XBT mainnet blocks. The factory images were checked against each board’s upload layout. Physical-board testing and a live accepted share are still unverified. [Gateway replay test](tests/run_xbt_gateway.py) · [Mainnet block test](test/mainnet_replay.cpp).
 
-This private derivative retains the Git history and [MIT license](LICENSE) of [BitMaker-hub/NerdMiner_v2](https://github.com/BitMaker-hub/NerdMiner_v2), based on upstream commit `2175ca638af77311bf6db6d81c21b5a6284209d0`. Paperclip's Stratum gateway prepares the chain-specific header commitments. The ESP32 assembles the pool work, searches nonces locally and returns qualifying shares.
+## Credits and license
+
+Based on [BitMaker-hub/NerdMiner_v2](https://github.com/BitMaker-hub/NerdMiner_v2/tree/2175ca638af77311bf6db6d81c21b5a6284209d0). The [MIT license](LICENSE) and upstream Git history are retained. The BLAKE2b implementation credits Samuel Neves in [xbt_work.cpp](src/xbt_work.cpp).
