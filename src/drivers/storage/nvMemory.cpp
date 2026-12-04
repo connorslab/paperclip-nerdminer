@@ -28,7 +28,7 @@ bool nvMemory::saveConfig(TSettings* Settings)
         Serial.println(F("SPIFS: Saving configuration."));
 
         // Create a JSON document
-        StaticJsonDocument<512> json;
+        StaticJsonDocument<1024> json;
         json[JSON_SPIFFS_KEY_POOLURL] = Settings->PoolAddress;
         json[JSON_SPIFFS_KEY_POOLPORT] = Settings->PoolPort;
         json[JSON_SPIFFS_KEY_POOLPASS] = Settings->PoolPassword;
@@ -48,8 +48,6 @@ bool nvMemory::saveConfig(TSettings* Settings)
         }
 
         // Serialize JSON data to write to file
-        serializeJsonPretty(json, Serial);
-        Serial.print('\n');
         if (serializeJson(json, configFile) == 0)
         {
             // Error writing file
@@ -83,16 +81,16 @@ bool nvMemory::loadConfig(TSettings* Settings)
             if (configFile)
             {
                 Serial.println("SPIFS: Loading config file");
-                StaticJsonDocument<512> json;
+                StaticJsonDocument<1024> json;
                 DeserializationError error = deserializeJson(json, configFile);
                 configFile.close();
-                serializeJsonPretty(json, Serial);
-                Serial.print('\n');
                 if (!error)
                 {
                     Settings->PoolAddress = json[JSON_SPIFFS_KEY_POOLURL] | Settings->PoolAddress;
-                    strcpy(Settings->PoolPassword, json[JSON_SPIFFS_KEY_POOLPASS] | Settings->PoolPassword);
-                    strcpy(Settings->BtcWallet, json[JSON_SPIFFS_KEY_WALLETID] | Settings->BtcWallet);
+                    if (json[JSON_SPIFFS_KEY_POOLPASS].is<const char*>())
+                        strlcpy(Settings->PoolPassword, json[JSON_SPIFFS_KEY_POOLPASS].as<const char*>(), sizeof(Settings->PoolPassword));
+                    if (json[JSON_SPIFFS_KEY_WALLETID].is<const char*>())
+                        strlcpy(Settings->BtcWallet, json[JSON_SPIFFS_KEY_WALLETID].as<const char*>(), sizeof(Settings->BtcWallet));
                     if (json.containsKey(JSON_SPIFFS_KEY_POOLPORT))
                         Settings->PoolPort = json[JSON_SPIFFS_KEY_POOLPORT].as<int>();
                     if (json.containsKey(JSON_SPIFFS_KEY_TIMEZONE))

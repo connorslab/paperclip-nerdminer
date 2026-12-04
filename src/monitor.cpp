@@ -1,10 +1,13 @@
 #include <Arduino.h>
 #include <WiFi.h>
-#include "mbedtls/md.h"
+#include <WiFiClientSecure.h>
+#include <sys/time.h>
+#include <time.h>
+#include <array>
 #include "HTTPClient.h"
-#include <NTPClient.h>
-#include <WiFiUdp.h>
+#include "xbt_snapshot.h"
 #include <list>
+#include <mutex>
 #include "mining.h"
 #include "utils.h"
 #include "monitor.h"
@@ -12,245 +15,153 @@
 #include "drivers/devices/device.h"
 
 extern uint32_t templates;
-extern uint32_t hashes;
 extern uint32_t Mhashes;
 extern uint32_t totalKHashes;
 extern uint32_t elapsedKHs;
 extern uint64_t upTime;
 
-extern uint32_t shares; // increase if blockhash has 32 bits of zeroes
-extern uint32_t valids; // increased if blockhash <= targethalfshares
+extern uint32_t shares;
+extern uint32_t valids;
 
 extern double best_diff; // track best diff
-
-extern monitor_data mMonitor;
 
 //from saved config
 extern TSettings Settings; 
 bool invertColors = false;
 
-WiFiUDP ntpUDP;
-NTPClient timeClient(ntpUDP, "europe.pool.ntp.org", 3600, 60000);
-unsigned int bitcoin_price=0;
-String current_block = "793261";
-global_data gData;
-pool_data pData;
-String poolAPIUrl;
+// Some display drivers share this object. A negative count means unavailable.
+pool_data pData{-1, "--", "--"};
+unsigned long mPoolUpdate = 0;  // used by the ESP32-2432S028R worker screen
 
+namespace {
 
-void setup_monitor(void){
-    /******** TIME ZONE SETTING *****/
+constexpr char snapshotUrl[] = "https://xbt.live/api/snapshot";
+constexpr time_t earliestClock = 1704067200;  // 2024-01-01 UTC, excludes an unset RTC
+// GTS Root R4 from https://pki.goog/repo/certs/gtsr4.pem (xbt.live via WE1).
+constexpr char xbtRootCA[] = R"PEM(-----BEGIN CERTIFICATE-----
+MIICCTCCAY6gAwIBAgINAgPlwGjvYxqccpBQUjAKBggqhkjOPQQDAzBHMQswCQYD
+VQQGEwJVUzEiMCAGA1UEChMZR29vZ2xlIFRydXN0IFNlcnZpY2VzIExMQzEUMBIG
+A1UEAxMLR1RTIFJvb3QgUjQwHhcNMTYwNjIyMDAwMDAwWhcNMzYwNjIyMDAwMDAw
+WjBHMQswCQYDVQQGEwJVUzEiMCAGA1UEChMZR29vZ2xlIFRydXN0IFNlcnZpY2Vz
+IExMQzEUMBIGA1UEAxMLR1RTIFJvb3QgUjQwdjAQBgcqhkjOPQIBBgUrgQQAIgNi
+AATzdHOnaItgrkO4NcWBMHtLSZ37wWHO5t5GvWvVYRg1rkDdc/eJkTBa6zzuhXyi
+QHY7qca4R9gq55KRanPpsXI5nymfopjTX15YhmUPoYRlBtHci8nHc8iMai/lxKvR
+HYqjQjBAMA4GA1UdDwEB/wQEAwIBhjAPBgNVHRMBAf8EBTADAQH/MB0GA1UdDgQW
+BBSATNbrdP9JNqPV2Py1PsVq8JQdjDAKBggqhkjOPQQDAwNpADBmAjEA6ED/g94D
+9J+uHXqnLrmvT/aDHQ4thQEd0dlq7A/Cr8deVl5c1RxYIigL9zC2L7F8AjEA8GE8
+p/SgguMh1YQdc4acLa/KNJvxn7kjNuK8YAOdgLOaVsjh4rsUecrNIdSUtUlD
+-----END CERTIFICATE-----
+)PEM";
 
-    timeClient.begin();
-    
-    // Adjust offset depending on your zone
-    // GMT +2 in seconds (zona horaria de Europa Central)
-    timeClient.setTimeOffset(3600 * Settings.Timezone);
-
-    Serial.println("TimeClient setup done");
-#ifdef SCREEN_WORKERS_ENABLE
-    poolAPIUrl = getPoolAPIUrl();
-    Serial.println("poolAPIUrl: " + poolAPIUrl);
-#endif
+int64_t utcMillis() {
+    timeval now{};
+    gettimeofday(&now, nullptr);
+    return static_cast<int64_t>(now.tv_sec) * 1000 + now.tv_usec / 1000;
 }
 
-unsigned long mGlobalUpdate =0;
+std::array<int, 6> dateParts(const mbedtls_x509_time& t) {
+    return {t.year, t.mon, t.day, t.hour, t.min, t.sec};
+}
 
-void updateGlobalData(void){
-    
-    if((mGlobalUpdate == 0) || (millis() - mGlobalUpdate > UPDATE_Global_min * 60 * 1000)){
-    
-        if (WiFi.status() != WL_CONNECTED) return;
-            
-        //Make first API call to get global hash and current difficulty
-        HTTPClient http;
-        http.setTimeout(10000);
-        try {
-        http.begin(getGlobalHash);
-        int httpCode = http.GET();
+// The pinned Arduino-ESP32 SDK verifies the CA and hostname but is built
+// without MBEDTLS_HAVE_TIME_DATE. Check certificate validity against SNTP UTC.
+bool certificatesCurrent(const mbedtls_x509_crt* peer) {
+    const time_t now = time(nullptr);
+    tm utc{};
+    if (!peer || !gmtime_r(&now, &utc)) return false;
+    const mbedtls_x509_time at{utc.tm_year + 1900, utc.tm_mon + 1, utc.tm_mday,
+                               utc.tm_hour, utc.tm_min, utc.tm_sec};
+    for (; peer; peer = peer->next) {
+        if (dateParts(at) < dateParts(peer->valid_from) || dateParts(peer->valid_to) < dateParts(at))
+            return false;
+    }
+    return true;
+}
 
-        if (httpCode == HTTP_CODE_OK) {
-            String payload = http.getString();
-            
-            StaticJsonDocument<1024> doc;
-            deserializeJson(doc, payload);
-            String temp = "";
-            if (doc.containsKey("currentHashrate")) temp = String(doc["currentHashrate"].as<float>());
-            if(temp.length()>18 + 3) //Exahashes more than 18 digits + 3 digits decimals
-              gData.globalHash = temp.substring(0,temp.length()-18 - 3);
-            if (doc.containsKey("currentDifficulty")) temp = String(doc["currentDifficulty"].as<float>());
-            if(temp.length()>10 + 3){ //Terahash more than 10 digits + 3 digit decimals
-              temp = temp.substring(0,temp.length()-10 - 3);
-              gData.difficulty = temp.substring(0,temp.length()-2) + "." + temp.substring(temp.length()-2,temp.length()) + "T";
-            }
-            doc.clear();
+xbt::Snapshot fetchSnapshot() {
+    WiFiClientSecure tls;
+    tls.setCACert(xbtRootCA);
+    tls.setHandshakeTimeout(5);  // seconds
+    HTTPClient http;
+    http.setConnectTimeout(5000);
+    http.setTimeout(5000);
+    // Request an unchunked body so ArduinoJson can read the network stream directly.
+    http.useHTTP10(true);
+    if (!http.begin(tls, snapshotUrl) || http.GET() != HTTP_CODE_OK ||
+        !certificatesCurrent(tls.getPeerCertificate())) return {};
+    return xbt::readSnapshot(http.getStream());
+}
 
-            mGlobalUpdate = millis();
+// Only the fetch task performs HTTPS. The display copies a small snapshot under
+// a short lock so a DNS lookup or TLS handshake cannot stall touch or redraws.
+std::mutex snapshotMutex;
+xbt::Snapshot latestSnapshot;
+
+void refreshSnapshots(void *) {
+    for (;;) {
+        const bool online = WiFi.status() == WL_CONNECTED && time(nullptr) >= earliestClock;
+        const xbt::Snapshot update = online ? fetchSnapshot() : xbt::Snapshot{};
+        {
+            std::lock_guard<std::mutex> lock(snapshotMutex);
+            latestSnapshot = update;
         }
-        http.end();
-
-      
-        //Make third API call to get fees
-        http.begin(getFees);
-        httpCode = http.GET();
-
-        if (httpCode == HTTP_CODE_OK) {
-            String payload = http.getString();
-            
-            StaticJsonDocument<1024> doc;
-            deserializeJson(doc, payload);
-            String temp = "";
-            if (doc.containsKey("halfHourFee")) gData.halfHourFee = doc["halfHourFee"].as<int>();
-#ifdef SCREEN_FEES_ENABLE
-            if (doc.containsKey("fastestFee"))  gData.fastestFee = doc["fastestFee"].as<int>();
-            if (doc.containsKey("hourFee"))     gData.hourFee = doc["hourFee"].as<int>();
-            if (doc.containsKey("economyFee"))  gData.economyFee = doc["economyFee"].as<int>();
-            if (doc.containsKey("minimumFee"))  gData.minimumFee = doc["minimumFee"].as<int>();
-#endif
-            doc.clear();
-
-            mGlobalUpdate = millis();
-        }
-        
-        http.end();
-        } catch(...) {
-          Serial.println("Global data HTTP error caught");
-          http.end();
-        }
+        vTaskDelay(pdMS_TO_TICKS(online ? xbt::refreshMs : 1000));
     }
 }
 
-unsigned long mHeightUpdate = 0;
-
-String getBlockHeight(void){
-    
-    if((mHeightUpdate == 0) || (millis() - mHeightUpdate > UPDATE_Height_min * 60 * 1000)){
-    
-        if (WiFi.status() != WL_CONNECTED) return current_block;
-            
-        HTTPClient http;
-        http.setTimeout(10000);
-        try {
-        http.begin(getHeightAPI);
-        int httpCode = http.GET();
-
-        if (httpCode == HTTP_CODE_OK) {
-            String payload = http.getString();
-            payload.trim();
-
-            current_block = payload;
-
-            mHeightUpdate = millis();
-        }        
-        http.end();
-        } catch(...) {
-          Serial.println("Height HTTP error caught");
-          http.end();
-        }
+xbt::Snapshot currentSnapshot() {
+    // Only the monitor calls this function. Headless miners never start a feed.
+    static bool started = false;
+    if (!started) {
+        started = xTaskCreate(refreshSnapshots, "XBT-price", 8192, nullptr, 1, nullptr) == pdPASS;
     }
-  
-  return current_block;
+    if (!started || WiFi.status() != WL_CONNECTED) return {};
+    const int64_t now = utcMillis();
+    std::lock_guard<std::mutex> lock(snapshotMutex);
+    return latestSnapshot.fresh(now) ? latestSnapshot : xbt::Snapshot{};
 }
 
-unsigned long mBTCUpdate = 0;
-
-String getBTCprice(void){
-    
-    if((mBTCUpdate == 0) || (millis() - mBTCUpdate > UPDATE_BTC_min * 60 * 1000)){
-    
-        if (WiFi.status() != WL_CONNECTED) {
-            static char price_buffer[16];
-            snprintf(price_buffer, sizeof(price_buffer), "$%u", bitcoin_price);
-            return String(price_buffer);
-        }
-        
-        HTTPClient http;
-        http.setTimeout(10000);
-        bool priceUpdated = false;
-
-        try {
-        http.begin(getBTCAPI);
-        int httpCode = http.GET();
-
-        if (httpCode == HTTP_CODE_OK) {
-            String payload = http.getString();
-
-            StaticJsonDocument<1024> doc;
-            deserializeJson(doc, payload);
-          
-            if (doc.containsKey("bitcoin") && doc["bitcoin"].containsKey("usd")) {
-                bitcoin_price = doc["bitcoin"]["usd"];
-            }
-
-            doc.clear();
-
-            mBTCUpdate = millis();
-        }
-        
-        http.end();
-        } catch(...) {
-          Serial.println("BTC price HTTP error caught");
-          http.end();
-        }
-    }  
-  
-  static char price_buffer[16];
-  snprintf(price_buffer, sizeof(price_buffer), "$%u", bitcoin_price);
-  return String(price_buffer);
+String displayPrice(const xbt::Snapshot& snapshot) {
+    char buf[24];
+    return xbt::priceText(snapshot.price, buf);
 }
 
-unsigned long mTriggerUpdate = 0;
-unsigned long initialMillis = millis();
-unsigned long initialTime = 0;
-unsigned long mPoolUpdate = 0;
-
-void getTime(unsigned long* currentHours, unsigned long* currentMinutes, unsigned long* currentSeconds){
-  
-  //Check if need an NTP call to check current time
-  if((mTriggerUpdate == 0) || (millis() - mTriggerUpdate > UPDATE_PERIOD_h * 60 * 60 * 1000)){ //60 sec. * 60 min * 1000ms
-    if(WiFi.status() == WL_CONNECTED) {
-        if(timeClient.update()) mTriggerUpdate = millis(); //NTP call to get current time
-        initialTime = timeClient.getEpochTime(); // Guarda la hora inicial (en segundos desde 1970)
-        Serial.print("TimeClient NTPupdateTime ");
-    }
-  }
-
-  unsigned long elapsedTime = (millis() - mTriggerUpdate) / 1000; // Tiempo transcurrido en segundos
-  unsigned long currentTime = initialTime + elapsedTime; // La hora actual
-
-  // convierte la hora actual en horas, minutos y segundos
-  *currentHours = currentTime % 86400 / 3600;
-  *currentMinutes = currentTime % 3600 / 60;
-  *currentSeconds = currentTime % 60;
+String displayFee(double fee) {
+    if (!std::isfinite(fee)) return "--";
+    String value(fee, 2);
+    if (fee > 0 && value == "0.00") return "<0.01";
+    while (value.endsWith("0")) value.remove(value.length() - 1);
+    if (value.endsWith(".")) value.remove(value.length() - 1);
+    return value;
 }
 
-String getDate(){
-  
-  unsigned long elapsedTime = (millis() - mTriggerUpdate) / 1000; // Tiempo transcurrido en segundos
-  unsigned long currentTime = initialTime + elapsedTime; // La hora actual
-
-  // Convierte la hora actual (epoch time) en una estructura tm
-  struct tm *tm = localtime((time_t *)&currentTime);
-
-  int year = tm->tm_year + 1900; // tm_year es el número de años desde 1900
-  int month = tm->tm_mon + 1;    // tm_mon es el mes del año desde 0 (enero) hasta 11 (diciembre)
-  int day = tm->tm_mday;         // tm_mday es el día del mes
-
-  char currentDate[20];
-  sprintf(currentDate, "%02d/%02d/%04d", tm->tm_mday, tm->tm_mon + 1, tm->tm_year + 1900);
-
-  return String(currentDate);
+bool localClock(tm& local) {
+    const time_t now = time(nullptr);
+    return now >= earliestClock && localtime_r(&now, &local);
 }
 
-String getTime(void){
-  unsigned long currentHours, currentMinutes, currentSeconds;
-  getTime(&currentHours, &currentMinutes, &currentSeconds);
+String getTime() {
+    tm local{};
+    char text[6];
+    return localClock(local) && strftime(text, sizeof(text), "%H:%M", &local) ? text : "--:--";
+}
 
-  char LocalHour[10];
-  sprintf(LocalHour, "%02d:%02d", currentHours, currentMinutes);
-  
-  String mystring(LocalHour);
-  return LocalHour;
+String getDate() {
+    tm local{};
+    char text[11];
+    return localClock(local) && strftime(text, sizeof(text), "%d/%m/%Y", &local) ? text : "--";
+}
+
+} // namespace
+
+String getCachedXbtPrice() {
+    return displayPrice(currentSnapshot());
+}
+
+void setup_monitor(void) {
+    // SNTP sets the system UTC used by TLS and source-age checks. The configured
+    // timezone applies only when formatting the local display clock.
+    configTime(Settings.Timezone * 3600, 0, "pool.ntp.org", "time.google.com");
 }
 
 enum EHashRateScale
@@ -270,6 +181,7 @@ static uint8_t s_hashrate_recalc = 0;
 
 String getCurrentHashRate(unsigned long mElapsed)
 {
+  if (!mElapsed) return "--";
   double hashrate = (double)elapsedKHs * 1000.0 / (double)mElapsed;
 
   s_hashrate_summ += hashrate;
@@ -325,15 +237,15 @@ mining_data getMiningData(unsigned long mElapsed)
   char best_diff_string[16] = {0};
   suffix_string(best_diff, best_diff_string, 16, 0);
 
-  char timeMining[15] = {0};
+  char timeMining[32] = {0};
   uint64_t tm = upTime;
   int secs = tm % 60;
   tm /= 60;
   int mins = tm % 60;
   tm /= 60;
   int hours = tm % 24;
-  int days = tm / 24;
-  sprintf(timeMining, "%01d  %02d:%02d:%02d", days, hours, mins, secs);
+  const auto days = static_cast<unsigned long long>(tm / 24);
+  snprintf(timeMining, sizeof(timeMining), "%llu  %02d:%02d:%02d", days, hours, mins, secs);
 
   data.completedShares = shares;
   data.totalMHashes = Mhashes;
@@ -356,8 +268,9 @@ clock_data getClockData(unsigned long mElapsed)
   data.completedShares = shares;
   data.totalKHashes = totalKHashes;
   data.currentHashRate = getCurrentHashRate(mElapsed);
-  data.btcPrice = getBTCprice();
-  data.blockHeight = getBlockHeight();
+  const auto snapshot = currentSnapshot();
+  data.btcPrice = displayPrice(snapshot);
+  data.blockHeight = snapshot.height ? String(snapshot.height) : "--";
   data.currentTime = getTime();
   data.currentDate = getDate();
 
@@ -370,7 +283,11 @@ clock_data_t getClockData_t(unsigned long mElapsed)
 
   data.valids = valids;
   data.currentHashRate = getCurrentHashRate(mElapsed);
-  getTime(&data.currentHours, &data.currentMinutes, &data.currentSeconds);
+  tm local{};
+  localClock(local);
+  data.currentHours = local.tm_hour;
+  data.currentMinutes = local.tm_min;
+  data.currentSeconds = local.tm_sec;
 
   return data;
 }
@@ -379,137 +296,44 @@ coin_data getCoinData(unsigned long mElapsed)
 {
   coin_data data;
 
-  updateGlobalData(); // Update gData vars asking mempool APIs
-
+  const auto snapshot = currentSnapshot();
   data.completedShares = shares;
   data.totalKHashes = totalKHashes;
   data.currentHashRate = getCurrentHashRate(mElapsed);
-  data.btcPrice = getBTCprice();
+  data.btcPrice = displayPrice(snapshot);
   data.currentTime = getTime();
-#ifdef SCREEN_FEES_ENABLE
-  data.hourFee = String(gData.hourFee);
-  data.fastestFee = String(gData.fastestFee);
-  data.economyFee = String(gData.economyFee);
-  data.minimumFee = String(gData.minimumFee);
+#ifdef NERDMINER_T_HMI
+  data.hourFee = displayFee(snapshot.hourFee);
+  data.fastestFee = displayFee(snapshot.fastestFee);
+  data.economyFee = displayFee(snapshot.economyFee);
+  data.minimumFee = displayFee(snapshot.minimumFee);
 #endif
-  data.halfHourFee = String(gData.halfHourFee) + " sat/vB";
-  data.netwrokDifficulty = gData.difficulty;
-  data.globalHashRate = gData.globalHash;
-  data.blockHeight = getBlockHeight();
-
-  unsigned long currentBlock = data.blockHeight.toInt();
-  unsigned long remainingBlocks = (((currentBlock / HALVING_BLOCKS) + 1) * HALVING_BLOCKS) - currentBlock;
-  data.progressPercent = (HALVING_BLOCKS - remainingBlocks) * 100 / HALVING_BLOCKS;
-  data.remainingBlocks = String(remainingBlocks) + " BLOCKS";
-
+  data.halfHourFee = displayFee(snapshot.halfHourFee);
+  if (data.halfHourFee != "--") data.halfHourFee += " sat/vB";
+  data.netwrokDifficulty = "--";
+  if (std::isfinite(snapshot.difficulty)) {
+      char diff[24];
+      suffix_string(snapshot.difficulty, diff, sizeof(diff), 0);
+      data.netwrokDifficulty = diff;
+  }
+  // Legacy screen artwork supplies the EH/s label.
+  data.globalHashRate = std::isfinite(snapshot.hashrate) ? String(snapshot.hashrate / 1e18, 4) : "--";
+  data.blockHeight = snapshot.height ? String(snapshot.height) : "--";
+  data.progressPercent = 0;
+  data.remainingBlocks = "--";
+  if (snapshot.blocksLeft >= 0) {
+      data.progressPercent = 100.0f * (xbt::halvingInterval - snapshot.blocksLeft) / xbt::halvingInterval;
+      data.remainingBlocks = String(snapshot.blocksLeft) + " BLOCKS";
+  }
   return data;
 }
 
+// xbt.live publishes network pool shares, but no per-wallet worker statistics.
 String getPoolAPIUrl(void) {
-    poolAPIUrl = String(getPublicPool);
-    if (Settings.PoolAddress == "public-pool.io") {
-        poolAPIUrl = "https://public-pool.io:40557/api/client/";
-    } 
-    else {
-        if (Settings.PoolAddress == "pool.nerdminers.org") {
-            poolAPIUrl = "https://pool.nerdminers.org/users/";
-        }
-        else {
-            switch (Settings.PoolPort) {
-                case 3333:
-                    if (Settings.PoolAddress == "pool.sethforprivacy.com")
-                        poolAPIUrl = "https://pool.sethforprivacy.com/api/client/";
-                    if (Settings.PoolAddress == "pool.solomining.de")
-                        poolAPIUrl = "https://pool.solomining.de/api/client/";
-                    // Add more cases for other addresses with port 3333 if needed
-                    break;
-                case 2018:
-                    // Local instance of public-pool.io on Umbrel or Start9
-                    poolAPIUrl = "http://" + Settings.PoolAddress + ":2019/api/client/";
-                    break;
-                default:
-                    poolAPIUrl = String(getPublicPool);
-                    break;
-            }
-        }
-    }
-    return poolAPIUrl;
+    return "";
 }
 
-pool_data getPoolData(void){
-    //pool_data pData;    
-    if((mPoolUpdate == 0) || (millis() - mPoolUpdate > UPDATE_POOL_min * 60 * 1000)){      
-        if (WiFi.status() != WL_CONNECTED) return pData;            
-        //Make first API call to get global hash and current difficulty
-        HTTPClient http;
-        http.setTimeout(10000);        
-        try {          
-          String btcWallet = Settings.BtcWallet;
-          // Serial.println(btcWallet);
-          if (btcWallet.indexOf(".")>0) btcWallet = btcWallet.substring(0,btcWallet.indexOf("."));
-#ifdef SCREEN_WORKERS_ENABLE
-          Serial.println("Pool API : " + poolAPIUrl+btcWallet);
-          http.begin(poolAPIUrl+btcWallet);
-#else
-          http.begin(String(getPublicPool)+btcWallet);
-#endif
-          int httpCode = http.GET();
-          if (httpCode == HTTP_CODE_OK) {
-              String payload = http.getString();
-              // Serial.println(payload);
-              StaticJsonDocument<300> filter;
-              filter["bestDifficulty"] = true;
-              filter["workersCount"] = true;
-              filter["workers"][0]["sessionId"] = true;
-              filter["workers"][0]["hashRate"] = true;
-              StaticJsonDocument<2048> doc;
-              deserializeJson(doc, payload, DeserializationOption::Filter(filter));
-              //Serial.println(serializeJsonPretty(doc, Serial));
-              if (doc.containsKey("workersCount")) pData.workersCount = doc["workersCount"].as<int>();
-              const JsonArray& workers = doc["workers"].as<JsonArray>();
-              float totalhashs = 0;
-              for (const JsonObject& worker : workers) {
-                totalhashs += worker["hashRate"].as<double>();
-                /* Serial.print(worker["sessionId"].as<String>()+": ");
-                Serial.print(" - "+worker["hashRate"].as<String>()+": ");
-                Serial.println(totalhashs); */
-              }
-              char totalhashs_s[16] = {0};
-              suffix_string(totalhashs, totalhashs_s, 16, 0);
-              pData.workersHash = String(totalhashs_s);
-
-              double temp;
-              if (doc.containsKey("bestDifficulty")) {
-              temp = doc["bestDifficulty"].as<double>();            
-              char best_diff_string[16] = {0};
-              suffix_string(temp, best_diff_string, 16, 0);
-              pData.bestDifficulty = String(best_diff_string);
-              }
-              doc.clear();
-              mPoolUpdate = millis();
-              Serial.println("\n####### Pool Data OK!");               
-          } else {
-              Serial.println("\n####### Pool Data HTTP Error!");    
-              /* Serial.println(httpCode);
-              String payload = http.getString();
-              Serial.println(payload); */
-              // mPoolUpdate = millis();
-              pData.bestDifficulty = "P";
-              pData.workersHash = "E";
-              pData.workersCount = 0;
-              http.end();
-              return pData; 
-          }
-          http.end();
-        } catch(...) {
-          Serial.println("####### Pool Error!");          
-          // mPoolUpdate = millis();
-          pData.bestDifficulty = "P";
-          pData.workersHash = "Error";
-          pData.workersCount = 0;
-          http.end();
-          return pData;
-        } 
-    }
-    return pData;
+pool_data getPoolData(void) {
+    mPoolUpdate = millis();
+    return {-1, "--", "--"};
 }

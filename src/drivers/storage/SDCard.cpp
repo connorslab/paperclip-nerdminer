@@ -99,15 +99,13 @@ bool SDCard::loadConfigFile(TSettings* Settings)
             if (configFile)
             {
                 cardBusy_ = true;
-                StaticJsonDocument<512> json;
+                StaticJsonDocument<1024> json;
                 DeserializationError error = deserializeJson(json, configFile);
                 configFile.close();
                 cardBusy_ = false;
                 Serial.println("SDCard: Loading config file");
                 if (!error)
                 {
-                    serializeJsonPretty(json, Serial);
-                    Serial.print('\n');    
                     if (json.containsKey(JSON_KEY_SSID)) {                
                         Settings->WifiSSID = json[JSON_KEY_SSID] | Settings->WifiSSID;
                     }
@@ -115,8 +113,10 @@ bool SDCard::loadConfigFile(TSettings* Settings)
                         Settings->WifiPW = json[JSON_KEY_PASW] | Settings->WifiPW;
                     }
                     Settings->PoolAddress = json[JSON_KEY_POOLURL] | Settings->PoolAddress;
-                    strcpy(Settings->PoolPassword, json[JSON_KEY_POOLPASS] | Settings->PoolPassword);
-                    strcpy(Settings->BtcWallet, json[JSON_KEY_WALLETID] | Settings->BtcWallet);
+                    if (json[JSON_KEY_POOLPASS].is<const char*>())
+                        strlcpy(Settings->PoolPassword, json[JSON_KEY_POOLPASS].as<const char*>(), sizeof(Settings->PoolPassword));
+                    if (json[JSON_KEY_WALLETID].is<const char*>())
+                        strlcpy(Settings->BtcWallet, json[JSON_KEY_WALLETID].as<const char*>(), sizeof(Settings->BtcWallet));
                     if (json.containsKey(JSON_KEY_POOLPORT))
                         Settings->PoolPort = json[JSON_KEY_POOLPORT].as<int>();
                     if (json.containsKey(JSON_KEY_TIMEZONE))

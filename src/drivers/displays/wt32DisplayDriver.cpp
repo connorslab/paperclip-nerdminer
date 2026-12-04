@@ -13,7 +13,7 @@
 #include "monitor.h"
 #include "drivers/storage/storage.h"
 #include "wManager.h"
-#include "ui.h"
+#include "paperclipScreens.h"
 
 extern monitor_data mMonitor;
 extern TSettings Settings;
@@ -210,6 +210,7 @@ void my_disp_flush(lv_disp_drv_t *disp, const lv_area_t *area, lv_color_t *color
 
   tft.pushImageDMA(area->x1, area->y1, area->x2 - area->x1 + 1, area->y2 - area->y1 + 1, (lgfx::swap565_t *)&color_p->full);
 
+  tft.waitDMA();
   lv_disp_flush_ready(disp); /* tell lvgl that flushing is done */
 }
 
@@ -235,12 +236,180 @@ void my_touchpad_read(lv_indev_drv_t *indev_driver, lv_indev_data_t *data)
 
 }
 
-void onBrightnessChange(lv_event_t *e)
-{
-  lv_obj_t *slider = lv_event_get_target(e);
-  int brightness = (int)lv_slider_get_value(slider);
-  tft.setBrightness(brightness);
+// The controller, DMA flush and touch calibration above are board-specific.
+// LVGL owns the widgets on these touch panels, including brightness and reset.
+namespace {
+using paperclip::Page;
+using paperclip::Values;
+
+lv_obj_t *body, *tabs, *title, *hero, *key[4], *reading[4], *settings, *deviceInfo;
+lv_obj_t *tabButtons[6];
+const char *const tabNames[] = {"Miner", "Clock", "Chain", "Price", "Work", "Device"};
+
+lv_obj_t *label(lv_obj_t *parent, int x, int y, const lv_font_t *font, uint32_t color) {
+    lv_obj_t *obj = lv_label_create(parent);
+    lv_label_set_text(obj, "");
+    lv_obj_set_pos(obj, x, y);
+    lv_obj_set_style_text_font(obj, font, 0);
+    lv_obj_set_style_text_color(obj, lv_color_hex(color), 0);
+    return obj;
 }
+
+lv_obj_t *group(lv_obj_t *parent, int y, int h) {
+    lv_obj_t *obj = lv_obj_create(parent);
+    lv_obj_remove_style_all(obj);
+    lv_obj_clear_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_pos(obj, 0, y);
+    lv_obj_set_size(obj, 480, h);
+    return obj;
+}
+
+void visible(lv_obj_t *obj, bool show) {
+    if (show) lv_obj_clear_flag(obj, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(obj, LV_OBJ_FLAG_HIDDEN);
+}
+
+void activateTab(int active) {
+    for (int i = 0; i < 6; ++i) {
+        lv_obj_set_style_bg_color(tabButtons[i], lv_color_hex(i == active ? 0xa5401b : 0x16283f), 0);
+    }
+}
+
+void selectTab(lv_event_t *event) {
+    currentDisplayDriver->current_cyclic_screen = static_cast<int>(reinterpret_cast<uintptr_t>(lv_event_get_user_data(event)));
+}
+
+void createWidgets() {
+    lv_obj_t *screen = lv_scr_act();
+    lv_obj_set_style_bg_color(screen, lv_color_hex(0x0c182b), 0);
+    lv_obj_clear_flag(screen, LV_OBJ_FLAG_SCROLLABLE);
+
+    static lv_img_dsc_t logo{};
+    logo.header.cf = LV_IMG_CF_ALPHA_4BIT;
+    logo.header.w = logo.header.h = 32;
+    logo.data_size = sizeof(paperclip::mark32);
+    logo.data = paperclip::mark32;
+    lv_obj_t *img = lv_img_create(screen);
+    lv_img_set_src(img, &logo);
+    lv_obj_set_pos(img, 14, 6);
+    lv_obj_set_style_img_recolor(img, lv_color_hex(0xf56835), 0);
+    lv_obj_set_style_img_recolor_opa(img, LV_OPA_COVER, 0);
+    lv_label_set_text(label(screen, 55, 8, &lv_font_montserrat_24, 0xf8f8f5), "Paperclip");
+    lv_label_set_text(label(screen, 414, 10, &lv_font_montserrat_20, 0xf56835), "XBT");
+
+    body = group(screen, 46, 216);
+    title = label(body, 14, 2, &lv_font_montserrat_16, 0xf56835);
+    hero = label(body, 12, 25, &lv_font_montserrat_40, 0xf8f8f5);
+    for (int i = 0; i < 4; ++i) {
+        int x = 14 + (i % 2) * 234, y = 88 + (i / 2) * 62;
+        key[i] = label(body, x, y, &lv_font_montserrat_14, 0xb0c6d9);
+        reading[i] = label(body, x, y + 18, &lv_font_montserrat_20, 0xf8f8f5);
+    }
+
+    tabs = group(screen, 266, 54);
+    for (int i = 0; i < 6; ++i) {
+        lv_obj_t *btn = tabButtons[i] = lv_btn_create(tabs);
+        lv_obj_set_pos(btn, 2 + 80*i, 0);
+        lv_obj_set_size(btn, 76, 48);
+        lv_obj_add_event_cb(btn, selectTab, LV_EVENT_CLICKED, reinterpret_cast<void *>(static_cast<uintptr_t>(i)));
+        lv_obj_t *text = lv_label_create(btn);
+        lv_label_set_text(text, tabNames[i]);
+        lv_obj_center(text);
+    }
+
+    settings = group(screen, 46, 216);
+    deviceInfo = label(settings, 14, 0, &lv_font_montserrat_16, 0xf8f8f5);
+    lv_obj_set_width(deviceInfo, 450);
+    lv_label_set_text(label(settings, 14, 136, &lv_font_montserrat_14, 0xb0c6d9), "Brightness");
+    lv_obj_t *slider = lv_slider_create(settings);
+    lv_slider_set_range(slider, 1, 255);
+    lv_slider_set_value(slider, tft.getBrightness(), LV_ANIM_OFF);
+    lv_obj_set_pos(slider, 18, 172);
+    lv_obj_set_size(slider, 220, 16);
+    lv_obj_set_style_bg_color(slider, lv_color_hex(0xf56835), LV_PART_INDICATOR);
+    lv_obj_add_event_cb(slider, [](lv_event_t *e) { tft.setBrightness(lv_slider_get_value(lv_event_get_target(e))); },
+                        LV_EVENT_VALUE_CHANGED, nullptr);
+    lv_obj_t *reset = lv_btn_create(settings);
+    lv_obj_set_pos(reset, 275, 149);
+    lv_obj_set_size(reset, 185, 52);
+    lv_obj_set_style_bg_color(reset, lv_color_hex(0xa5401b), 0);
+    lv_obj_add_event_cb(reset, [](lv_event_t *) { reset_configuration(); }, LV_EVENT_LONG_PRESSED, nullptr);
+    lv_obj_t *resetText = lv_label_create(reset);
+    lv_label_set_text(resetText, "Hold to reset");
+    lv_obj_center(resetText);
+    visible(settings, false);
+    visible(tabs, false);
+}
+
+void metric(int i, const char *name, const char *s) {
+    lv_label_set_text(key[i], name);
+    lv_label_set_text(reading[i], s);
+}
+
+void present(Page page, const Values &v) {
+    visible(settings, false);
+    visible(body, true);
+    bool startup = page == Page::Boot || page == Page::Setup;
+    visible(tabs, !startup);
+    if (!startup) activateTab(currentDisplayDriver->current_cyclic_screen);
+    for (int i = 0; i < 4; ++i) metric(i, "", "");
+    const char *heading = "", *value = "";
+    switch (page) {
+        case Page::Boot:
+            heading = "XBT MINER"; value = v.version;
+            break;
+        case Page::Setup:
+            heading = "WI-FI SETUP"; value = v.ssid;
+            metric(0, "PASSWORD", v.password);
+            break;
+        case Page::Mining:
+            heading = "HASHRATE / kH/s"; value = v.rate;
+            metric(0, "ACCEPTED SHARES", v.shares);
+            metric(1, "BEST DIFFICULTY", v.best);
+            metric(2, "POOL JOBS", v.templates);
+            metric(3, "TOTAL MH", v.megahashes);
+            break;
+        case Page::Clock:
+            heading = "LOCAL TIME"; value = v.time;
+            metric(0, "UPTIME (D HMS)", v.uptime);
+            metric(1, "CHIP TEMP / C", v.temperature);
+            break;
+        case Page::Network:
+            heading = "XBT BLOCK HEIGHT"; value = v.height;
+            metric(0, "NETWORK / EH/s", v.networkRate);
+            metric(1, "DIFFICULTY", v.difficulty);
+            metric(2, "30-MIN FEE", v.fee);
+            metric(3, "UNTIL HALVING", v.remaining);
+            break;
+        case Page::Price:
+            heading = "XBT PRICE / USD"; value = v.price;
+            metric(0, "BLOCK HEIGHT", v.height);
+            metric(1, "LOCAL TIME", v.time);
+            break;
+        case Page::Work:
+            heading = "POOL JOBS"; value = v.templates;
+            metric(0, "TOTAL MH", v.megahashes);
+            metric(1, "UPTIME (D HMS)", v.uptime);
+            metric(2, "ACCEPTED SHARES", v.shares);
+            metric(3, "BEST DIFFICULTY", v.best);
+            break;
+        case Page::Fees: break; // Only available on T-HMI.
+    }
+    lv_label_set_text(title, heading);
+    lv_label_set_text(hero, value);
+    if (startup) lv_refr_now(nullptr);
+}
+
+void showSettings(unsigned long) {
+    visible(body, false);
+    visible(settings, true);
+    visible(tabs, true);
+    activateTab(5);
+    lv_label_set_text_fmt(deviceInfo, "Pool  %s:%d\nIP  %s\nXBT address  %s\nFirmware  %s",
+        Settings.PoolAddress.c_str(), Settings.PoolPort, WiFi.localIP().toString().c_str(),
+        Settings.BtcWallet, CURRENT_VERSION);
+}
+} // namespace
 
 void wt32Display_Init(void)
 {
@@ -282,7 +451,7 @@ void wt32Display_Init(void)
     indev_drv.read_cb = my_touchpad_read;
     lv_indev_drv_register(&indev_drv);
 
-    ui_init();
+    createWidgets();
     lv_timer_handler();
   }  
 }
@@ -295,103 +464,17 @@ void wt32Display_AlternateRotation(void)
 {
 }
 
-static unsigned long ulTime = millis() - 100000;
-
-void wt32Display_NoScreen(unsigned long mElapsed)
-{
-  mining_data data = getMiningData(mElapsed);
-
-  // Print hashrate to serial
-  Serial.printf(">>> Completed %s share(s), %s Khashes, avg. hashrate %s KH/s\n",
-                data.completedShares.c_str(), data.totalKHashes.c_str(), data.currentHashRate.c_str());
-  //Serial.printf(">>> Temperature: %s\n", data.temp.c_str());
-
-  lv_label_set_text(ui_lblhashrate, data.currentHashRate.c_str());
-  lv_bar_set_value(ui_barhashrate, data.currentHashRate.toInt(), LV_ANIM_ON);
-  lv_label_set_text(ui_lblvalid, data.valids.c_str());
-  lv_label_set_text(ui_lbltemplates, data.templates.c_str());
-  lv_label_set_text(ui_lbltotalhashrate, data.totalKHashes.c_str());
-  lv_label_set_text(ui_lblbestdiff, data.bestDiff.c_str());
-  lv_label_set_text(ui_lblshares32, data.completedShares.c_str());
-  lv_label_set_text(ui_lblclock, data.timeMining.c_str());
-  lv_label_set_text(ui_lbltemperature, data.temp.c_str());
-
-  lv_label_set_text(ui_lblclock2, data.currentTime.c_str());
-
-  lv_label_set_text(ui_lblIp, WiFi.localIP().toString().c_str());
-  lv_label_set_text(ui_lblAddress, String(Settings.BtcWallet).c_str());
-
-  if(millis() - ulTime > 1000 * 60) {
-    ulTime = millis();
-  
-    coin_data cdata = getCoinData(mElapsed);
-
-    lv_label_set_text(ui_lblPrice, cdata.btcPrice.c_str());
-    lv_label_set_text(ui_lblGlobalHashrate, cdata.globalHashRate.c_str());
-    lv_label_set_text(ui_lblDifficulty, cdata.netwrokDifficulty.c_str());
-    lv_bar_set_value(ui_barhalving, cdata.progressPercent, LV_ANIM_ON);
-    lv_label_set_text(ui_lblHeight2, cdata.blockHeight.c_str());
-
-    pool_data pdata = getPoolData();
-
-    lv_label_set_text(ui_lblWorkers, String(pdata.workersCount).c_str());
-    lv_label_set_text(ui_lblMaxDifficulty, pdata.bestDifficulty.c_str());
-    lv_label_set_text(ui_lblTotHashrate, pdata.workersHash.c_str());
-  }
-}
-
-void wt32Display_LoadingScreen(void)
-{
-  Serial.println("Initializing...");
-  Serial.print("Firmware Version: ");
-  Serial.println(AUTO_VERSION);
-  lv_label_set_text(ui_lblssid, "HanSoloAP");
-  lv_label_set_text(ui_lblpassword, "MineYourCoins");
-  lv_label_set_text(ui_lblversion, AUTO_VERSION);
-  lv_label_set_text(ui_lblversion2, AUTO_VERSION);
-
-  lv_label_set_text(ui_lblPool, (String(Settings.PoolAddress)+":"+String(Settings.PoolPort)).c_str());
-
-  _ui_screen_change(&ui_HomeScreen, LV_SCR_LOAD_ANIM_FADE_ON, 2000, 0, &ui_HomeScreen_screen_init);
-}
-
-void wt32Display_SetupScreen(void)
-{
-  Serial.println("Setup...");
-}
-
-void wt32Display_DoLedStuff(unsigned long frame)
-{
-  // we will use led function to update lvgl
-  lv_timer_handler();
-}
-
-void wt32Display_AnimateCurrentScreen(unsigned long frame)
-{
-}
-
-CyclicScreenFunction wt32DisplayCyclicScreens[] = {wt32Display_NoScreen};
-
-DisplayDriver wt32DisplayDriver = {
-    wt32Display_Init,
-    wt32Display_AlternateScreenState,
-    wt32Display_AlternateRotation,
-    wt32Display_LoadingScreen,
-    wt32Display_SetupScreen,
-    wt32DisplayCyclicScreens,
-    wt32Display_AnimateCurrentScreen,
-    wt32Display_DoLedStuff,
-    SCREENS_ARRAY_SIZE(wt32DisplayCyclicScreens),
-    0,
-    0,
-    0,
+using Screens = paperclip::Screens<present>;
+static CyclicScreenFunction pages[] = {
+    Screens::show<Page::Mining>, Screens::show<Page::Clock>, Screens::show<Page::Network>,
+    Screens::show<Page::Price>, Screens::show<Page::Work>, showSettings,
 };
 
-// LVGL Events
-#include "wManager.h"
+static void pollTouch(unsigned long) { lv_timer_handler(); }
 
-void reset_configuration_event(lv_event_t * e){
-  reset_configuration();
-}
-
+DisplayDriver wt32DisplayDriver = {
+    wt32Display_Init, wt32Display_AlternateScreenState, wt32Display_AlternateRotation,
+    Screens::boot, Screens::setup, pages, Screens::idleFrame, pollTouch,
+    SCREENS_ARRAY_SIZE(pages), 0, 480, 320,
+};
 #endif

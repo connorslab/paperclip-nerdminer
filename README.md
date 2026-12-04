@@ -1,233 +1,69 @@
-# NerdSoloMiner
+# Paperclip XBT NerdMiner
 
-**The NerdSoloMiner v2**
+ESP32 firmware for mining Bitcoin BLAKE2b (XBT) on Paperclip Pool. The miner works on the pool's Sia-format BLAKE2b jobs over Stratum V1. On supported displays, the navy and orange dashboard shows local mining activity and the XBT/USD price from [xbt.live](https://xbt.live/).
 
-This is a **free and open source project** that let you try to reach a bitcoin block with a small piece of hardware.
+## Display preview
 
-The main aim of this project is to let you **learn more about minery** and to have a beautiful piece of hardware in your desktop.
+| Wi-Fi setup | Mining | XBT/USD price |
+| --- | --- | --- |
+| ![Wi-Fi setup](docs/screenshots/cyd-setup.png) | ![Mining dashboard](docs/screenshots/cyd-mining.png) | ![XBT price](docs/screenshots/cyd-price.png) |
 
-Original project https://github.com/valerio-vaccaro/HAN
+The reference board is the 2.8-inch ESP32-2432S028R Cheap Yellow Display (CYD). These native 320 × 240 landscape captures use its firmware display driver with sample telemetry. The mining screen shows local hashrate and the XBT/USD quote in its upper-right corner. Tap the right or left half of the touchscreen to cycle through pages. [Reproduce the captures](tools/display-preview/README.md).
 
-![image](images/bgNerdMinerV2.png)
+## Install
 
-## Requirements
+Choose the image that matches the board. The USB connector alone doesn't identify the model.
 
-- TTGO T-Display S3 or any supported boards (check Build tutorial 👇)
-- 3D BOX [here](3d_files/)
+| PlatformIO environment | Hardware |
+| --- | --- |
+| `ESP32-2432S028R` | Classic 2.8-inch CYD, 320 × 240 landscape |
+| `ESP32_2432S028_2USB` | Two-USB 2.8-inch CYD variant |
+| `NerdminerV2` | Original LilyGO T-Display-S3 NerdMiner with 320 × 170 LCD |
+| `ESP32-devKitv1` | Classic ESP32 DevKit, headless |
+| `ESP32-C3-super-mini` | ESP32-C3 Super Mini, headless |
 
-### Project description
+The [private releases](https://github.com/connorslab/paperclip-nerdminer/releases) include a factory image for each listed environment. A factory image contains the bootloader, partition table, boot selection data and application. For a first install, flash the matching `*-factory.bin` at address `0x0` using Espressif's esptool. With esptool 4.x, for example:
 
-**ESP32 implementing Stratum protocol** to mine on solo pool. Pool can be changed but originally works with [public-pool.io](https://web.public-pool.io) (where Nerdminers are supported).
-
-This project was initialy developed using ESP32-S3, but currently support other boards. It uses WifiManager to modify miner settings and save them to SPIFF.
-The microMiner comes with several screens to monitor it's working procedure and also to show you network mining stats.
-Currently includes:
-
-- NerdMiner Screen > Mining data of Nerdminer
-- ClockMiner Screen > Fashion style clock miner
-- GlobalStats Screen > Global minery stats and relevant data
-
-This miner is multicore and multithreads, both cores are used to mine and several threads are used to implementing stratum work and wifi stuff.
-Every time an stratum job notification is received miner update its current work to not create stale shares.
-
-**IMPORTANT** Miner is not seen by all standard pools due to its low share difficulty. You can check miner work remotely using specific pools specified down or seeing logs via UART.
-
-**_Current project is still in developement and more features will be added_**
-
-## Build Tutorial
-
-### Hardware requirements
-
-- LILYGO T-Display S3 (original one) or any other supported boards
-- 3D BOX [here](3d_files/)
-
-#### Current Supported Boards
-
-- LILYGO T-Display S3 ([Aliexpress link\*](https://s.click.aliexpress.com/e/_Ddy7739))
-- ESP32-WROOM-32, ESP32-Devkit1.. ([Aliexpress link\*](https://s.click.aliexpress.com/e/_DCzlUiX))
-- LILYGO T-QT pro ([Aliexpress link\*](https://s.click.aliexpress.com/e/_DBQIr43))
-- LILYGO T-Display 1.14 ([Aliexpress link\*](https://s.click.aliexpress.com/e/_DEqGvSJ))
-- LILYGO T-Display S3 AMOLED ([Aliexpress link\*](https://s.click.aliexpress.com/e/_DmOIK6j))
-- LILYGO T-Display S3 AMOLED Touch ([Board Info](https://www.lilygo.cc/products/t-display-s3-amoled?variant=43532279939253))
-- LILYGO T-Dongle S3 ([Aliexpress link\*](https://s.click.aliexpress.com/e/_DmQCPyj))
-- ESP32-2432S028R 2,8" ([Aliexpress link\*](https://s.click.aliexpress.com/e/_DdXkvLv) / Dev support: @nitroxgas / ⚡jadeddonald78@walletofsatoshi.com)
-- ESP32-cam ([Board Info](https://lastminuteengineers.com/getting-started-with-esp32-cam/) / Dev support: @elmo128)
-- M5-StampS3 ([Aliexpress link\*](https://s.click.aliexpress.com/e/_DevABY3) / Dev support: @gyengus)
-- Wemos Lolin S3 Mini ([Board Info](https://docs.platformio.org/en/latest/boards/espressif32/lolin_s3_mini.html))
-- Wemos Lolin S2 Mini ([Board Info](https://docs.platformio.org/en/latest/boards/espressif32/lolin_s2_mini.html))
-- Weact S3 Mini ([Board Info](https://github.com/WeActStudio/WeActStudio.ESP32S3-MINI))
-- Weact ESP32-D0WD-V3 ([Board Info](https://github.com/WeActStudio/WeActStudio.ESP32CoreBoard))
-- ESP32-S3 Devkit ([Board Info](https://docs.platformio.org/en/latest/boards/espressif32/esp32-s3-devkitm-1.html))
-- ESP32-C3 Devkit ([Board Info](https://docs.platformio.org/en/latest/boards/espressif32/esp32-c3-devkitm-1.html))
-- ESP32-C3 Super Mini ([Board Info](https://docs.platformio.org/en/latest/boards/espressif32/seeed_xiao_esp32c3.html))
-- Waveshare ESP32-S3-GEEK ([Board Info](https://www.waveshare.com/wiki/ESP32-S3-GEEK))
-- LILYGO T-HMI ([Aliexpress link\*](https://s.click.aliexpress.com/e/_oFII4s2)) / Dev support: @cosmicpsyop
-- ESP32-C3 0.42 Inch OLED ([Aliexpress link\*](https://s.click.aliexpress.com/e/_oDmT4Id) / Dev support: @mrthiti / ⚡ wallet@thiti.dev)
-- ESP32-S3 0.42 Inch OLED ([Aliexpress link\*](https://s.click.aliexpress.com/e/_oFIMUoh) / Dev support: @mrthiti / ⚡ wallet@thiti.dev)
-
-\*Affiliate links
-
-### Flash firmware
-
-#### microMiners Flashtool [Recommended]
-
-Easyiest way to flash firmware. Build your own miner using the folowing firwmare flash tool:
-
-1. Get a TTGO T-display S3 or any other supported board
-1. Go to NM2 flasher online: https://flasher.bitronics.store/ (recommend via Google Chrome incognito mode)
-
-#### Standard tool
-
-Create your own miner using the online firwmare flash tool **ESPtool** and one of the **binary files** that you will find in the `bin` folder.
-If you want you can compile the entire project using Arduino, PlatformIO or Expressif IDF.
-
-1. Get a TTGO T-display S3 or any supported board
-1. Download this repository
-1. Go to ESPtool online: https://espressif.github.io/esptool-js/
-1. Load the firmware with the binary from one of the sub-folders of `bin` corresponding to your board.
-1. Plug your board and select each file from the sub-folder (`.bin` files).
-
-### Update firmware
-
-Update NerdMiner firmware following same flashing steps but only using the file 0x10000_firmware.bin.
-
-#### Build troubleshooting
-
-1. Online [ESP Tool](https://espressif.github.io/esptool-js/) works with chrome, chromium, brave
-1. ESPtool recommendations: use 115200bps
-1. Build errors > If during firmware download upload stops, it's recommended to enter the board in boot mode. Unplug cable, hold right bottom button and then plug cable. Try programming
-1. In extreme case you can "Erase all flash" on ESPtool to clean all current configuration before uploading firmware. There has been cases that experimented Wifi failures until this was made.
-1. In case of ESP32-WROOM Boards, could be necessary to put your board on boot mode. Hold boot button, press reset button and then program.
-
-## NerdMiner configuration
-
-After programming, you will only need to setup your Wifi and BTC address.
-
-Note: when BTC address of your selected wallet is not provided, mining will not be started.
-
-#### Wifi Accesspoint
-
-
-1. Connect to NerdMinerAP
-   - AP: NerdMinerAP
-   - PASS: MineYourCoins
-1. Set up your Wifi Network
-1. Add your BTC address
-1. Change the password if needed
-
-   - If you are using public-pool.io and you want to set a custom name to your worker you can append a string with format _.yourworkername_ to the address
-
-
-#### SD card (if available)
-
-1. Format a SD card using Fat32.
-1. Create a file named "config.json" in your card's root, containing the the following structure. Adjust the settings to your needs:
-```
-{
-  "SSID": "myWifiSSID",
-  "WifiPW": "myWifiPassword",
-  "PoolUrl": "public-pool.io",
-  "PoolPort": 3333,
-  "PoolPassword": "x",
-  "BtcWallet": "walletID",
-  "Timezone": 2,
-  "SaveStats": false
-}
+```sh
+esptool.py --port /dev/ttyACM0 write_flash 0x0 paperclip-xbt-ESP32-2432S028R-factory.bin
 ```
 
-1. Insert the SD card.
-1. Hold down the "reset configurations" button as described below to reset the configurations and/or boot without settings in your nvmemory.
-1. Power down to remove the SD card. It is not needed for mining.
+Use the serial port shown by your system. On Windows it will usually be a name such as `COM5`. You can also build and flash directly with PlatformIO:
 
-#### Pool selection
+```sh
+python -m pip install platformio==6.1.19
+pio run -e ESP32-2432S028R -t upload
+pio device monitor --baud 115200
+```
 
-Recommended low difficulty share pools:
+## Connect a miner
 
-| Pool URL          | Port  | Web URL                    | Status                                                             |
-| ----------------- | ----- | -------------------------- | ------------------------------------------------------------------ |
-| public-pool.io    | 3333 | https://web.public-pool.io | Open Source Solo Bitcoin Mining Pool supporting open source miners |
-| pool.nerdminers.org    | 3333  | https://nerdminers.org     | The official Nerdminer pool site - Mantained by @golden-guy |
-| pool.nerdminer.io | 3333  | https://nerdminer.io       | Mantained by CHMEX                                                 |
-| pool.pyblock.xyz  | 3333  | https://pool.pyblock.xyz/  | Mantained by curly60e                                              |
-| pool.sethforprivacy.com  | 3333  | https://pool.sethforprivacy.com/  | Mantained by @sethforprivacy - public-pool fork      |
-| pool.stompi.de  | 3333  | http://web.stompi.de  | Mantained by @odinstar - public-pool fork      |
-|pool.solomining.de| 3333  | https://pool.solomining.de/ | Mantained by https://x.com/solo_mining |
+1. Power on the miner. Join the **Paperclip-XBT** Wi-Fi network using the setup password **MineYourCoins**.
+2. Open `http://192.168.4.1` if the setup portal doesn't appear. Select your 2.4 GHz Wi-Fi network and enter its password.
+3. Enter **your own XBT payout address**. You can append a worker name, for example `<your-address>.desk`. The default Stratum host is `pool.paperclip-xbt.xyz`, port `3333`, pool password `x`. Save the settings.
+4. Use the serial monitor or the device display to check for incoming jobs and local hashrate. Once a share is accepted, you can look up the payout address on the [pool dashboard](https://pool.paperclip-xbt.xyz/).
 
-Other standard pools not compatible with low difficulty share:
+The fork keeps pool settings in `/paperclip-xbt.json`, separate from the upstream BTC configuration. Never enter a seed phrase or private key. The device only needs the public payout address.
 
-| Pool URL                 | Port | Web URL                                   |
-| ------------------------ | ---- | ----------------------------------------- |
-| solo.ckpool.org          | 3333 | https://solo.ckpool.org/                  |
-| btc.zsolo.bid            | 6057 | https://zsolo.bid/en/btc-solo-mining-pool |
-| eu.stratum.slushpool.com | 3333 | https://braiins.com/pool                  |
+### What to expect at ESP32 speeds
 
-### Buttons
+Hashrate measures work done by the ESP32. Accepted shares count only work that meets the pool's assigned difficulty. The public endpoint serves ASIC miners and can take a very long time to credit a share from an ESP32. For example, at a difficulty of 16,384, the mean work per share is about 70 trillion hashes. Mining and receiving new jobs can be working correctly while the share counter reads zero.
 
-#### One button devices:
+### Price and chain data
 
-- One click > change screen.
-- Double click > change screen orientation.
-- Tripple click > turn the screen off and on again.
-- Hold 5 seconds > **reset the configurations and reboot** your NerdMiner.
+The miner reads the [xbt.live snapshot](https://xbt.live/api/snapshot) over HTTPS. A background task refreshes the quote once a minute. The display shows `--` while waiting for a valid quote, after a failed request, or when the source is more than two minutes old. The board needs an accurate clock to verify the server's certificate. Price-feed outages do not change the mining target or pool connection.
 
-#### Two button devices:
+## Build from source
 
-With the USB-C port to the right:
+```sh
+git clone https://github.com/connorslab/paperclip-nerdminer.git
+cd paperclip-nerdminer
+python -m pip install platformio==6.1.19
+pio run -e ESP32-2432S028R
+```
 
-**TOP BUTTON**
+Find the images under `firmware/ESP32-2432S028R/`. Use the factory image to install, or `pio run -e <environment> -t upload` for a board-aware upload. Board definitions and hardware-specific dependencies are in `platformio.ini`.
 
-- One click > change screen.
-- Hold 5 seconds > top right button to **reset the configurations and reboot** your NerdMiner.
-- Hold and power up > enter **configuration mode** and edit current config via Wifi. You could change your settings or verify them.
+## Origins
 
-**BOTTOM BUTTON**
-
-- One Click > turn the screen off and on again
-- Double click > change orientation (default is USB-C to the right)
-
-#### Build video
-
-[![Ver video aquí](https://img.youtube.com/vi/POUT2R_opDs/0.jpg)](https://youtu.be/POUT2R_opDs)
-
-## Developers
-
-### Project guidelines
-
-- Current project was adapted to work with PlatformIO
-- Current project works with ESP32-S3 and ESP32-wroom.
-- Partition squeme should be build as huge app
-- All libraries needed shown on platform.ini
-
-### Job done
-
-- [x] Move project to platformIO
-- [x] Bug rectangle on screen when 1milion shares
-- [x] Bug memory leaks
-- [x] Bug Reboots when received JSON contains some null values
-- [x] Implement midstate sha256
-- [x] Bug Wificlient DNS unresolved on Wifi.h
-- [x] Code refactoring
-- [x] Add blockHeight to screen
-- [x] Add clock to show current time
-- [x] Add new screen with global mining stats
-- [x] Add pool support for low difficulty miners
-- [x] Add best difficulty on miner screen
-- [x] Add suport to standard ESP32 dev-kit / ESP32-WROOM
-- [x] Code changes to support adding multiple boards
-- [x] Add support to TTGO T-display 1.14
-- [x] Add support to Amoled
-
-### In process
-
-- [ ] Create a daisy chain protocol via UART or I2C to support ESP32 hashboards
-- [ ] Create new screen like clockMiner but with BTC price
-- [ ] Add support to control BM1397
-- [ ] Add password field in web configuration form
-
-### Donations/Project contributions
-
-If you would like to contribute and help dev team with this project you can send a donation to the following LN address ⚡teamnerdminer@getalby.com⚡ or using one of the affiliate links above.
-
-If you want to order a fully assembled Nerdminer you can contribute to my job at 🛒[bitronics.store](https://bitronics.store)🛒
-
-Enjoy
+This private derivative retains the Git history and [MIT license](LICENSE) of [BitMaker-hub/NerdMiner_v2](https://github.com/BitMaker-hub/NerdMiner_v2), based on upstream commit `2175ca638af77311bf6db6d81c21b5a6284209d0`. Paperclip's Stratum gateway prepares the chain-specific header commitments. The ESP32 assembles the pool work, searches nonces locally and returns qualifying shares.

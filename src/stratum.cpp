@@ -1,271 +1,138 @@
-#include <Arduino.h>
-#include <ArduinoJson.h>
-#include <WiFi.h>
 #include "stratum.h"
-#include "cJSON.h"
-#include <string.h>
-#include <stdio.h>
-#include "esp_log.h"
-#include "lwip/sockets.h"
-#include "utils.h"
 #include "version.h"
+#include <ArduinoJson.h>
+#include <cstring>
 
-
-
-StaticJsonDocument<BUFFER_JSON_DOC> doc;
-unsigned long id = 1;
-
-//Get next JSON RPC Id
-unsigned long getNextId(unsigned long id) {
-    if (id == ULONG_MAX) {
-      id = 1;
-      return id;
-    }
-    return ++id;
-}
-
-//Verify Payload doesn't has zero lenght
-bool verifyPayload (String* line){
-  if(line->length() == 0) return false;
-  line->trim();
-  if(line->isEmpty()) return false;
-  return true;
-  
-}
-
-bool checkError(const StaticJsonDocument<BUFFER_JSON_DOC> doc) {
-  
-  if (!doc.containsKey("error")) return false;
-  
-  if (doc["error"].size() == 0) return false;
-
-  Serial.printf("ERROR: %d | reason: %s \n", (const int) doc["error"][0], (const char*) doc["error"][1]);
-
-  return true;  
-}
-
-
-// STEP 1: Pool server connection (SUBSCRIBE)
-    // Docs: 
-    // - https://cs.braiins.com/stratum-v1/docs
-    // - https://github.com/aeternity/protocol/blob/master/STRATUM.md#mining-subscribe
-bool tx_mining_subscribe(WiFiClient& client, mining_subscribe& mSubscribe)
+namespace xbt {
+namespace {
+const char *stringValue(JsonVariantConst v)
 {
-    char payload[BUFFER] = {0};
-    
-    // Subscribe
-    id = 1; //Initialize id messages
-    #ifndef HAN
-    sprintf(payload, "{\"id\": %u, \"method\": \"mining.subscribe\", \"params\": [\"NerdMinerV2/%s\"]}\n", id, CURRENT_VERSION);
-    #else
-    sprintf(payload, "{\"id\": %u, \"method\": \"mining.subscribe\", \"params\": [\"HAN_SOLOminer/%s\"]}\n", id, CURRENT_VERSION);
-    #endif
-    
-    Serial.printf("[WORKER] ==> Mining subscribe\n");
-    Serial.print("  Sending  : "); Serial.println(payload);
-    client.print(payload);
-    
-    vTaskDelay(200 / portTICK_PERIOD_MS); //Small delay
-    
-    String line = client.readStringUntil('\n');
-    if(!parse_mining_subscribe(line, mSubscribe)) return false;
+    JsonString s = v.as<JsonString>();
+    return s && strlen(s.c_str()) == s.size() ? s.c_str() : nullptr;
+}
 
-  
-    Serial.print("    sub_details: "); Serial.println(mSubscribe.sub_details);
-    Serial.print("    extranonce1: "); Serial.println(mSubscribe.extranonce1);
-    Serial.print("    extranonce2_size: "); Serial.println(mSubscribe.extranonce2_size);
-
-    if((mSubscribe.extranonce1.length() == 0) ) { 
-        Serial.printf("[WORKER] >>>>>>>>> Work aborted\n"); 
-        Serial.printf("extranonce1 length: %u \n", mSubscribe.extranonce1.length());
-        doc.clear();
-        doc.garbageCollect();
-        return false; 
-    }
+bool parseJob(JsonArrayConst p, Job &job)
+{
+    const char *id = stringValue(p[0]);
+    const char *coin = stringValue(p[2]);
+    const char *suffix = stringValue(p[3]);
+    const char *version = stringValue(p[5]);
+    uint8_t bits[4];
+    if (p.size() != 9 || !id || !*id || strlen(id) >= sizeof(job.id) ||
+        !decodeHex(stringValue(p[1]), job.parent.data(), 32) ||
+        !coin || strncmp(coin, "000000", 6) || !decodeHex(coin + 6, job.h2.data(), 32) ||
+        !suffix || *suffix || !p[4].is<JsonArrayConst>() || p[4].size() ||
+        !version || *version || !decodeHex(stringValue(p[6]), bits, 4) ||
+        !decodeHex(stringValue(p[7]), job.time.data(), 8) || !p[8].is<bool>()) return false;
+    strcpy(job.id, id);
     return true;
 }
 
-bool parse_mining_subscribe(String line, mining_subscribe& mSubscribe)
+// Return one complete, newline-terminated frame or zero. ArduinoJson quotes credentials.
+size_t request(uint32_t id, const char *method, const char *const *args, size_t count,
+               char *out, size_t capacity)
 {
-    if(!verifyPayload(&line)) return false;
-    Serial.print("  Receiving: "); Serial.println(line);
-   
-    DeserializationError error = deserializeJson(doc, line);
+    StaticJsonDocument<384> doc;
+    doc["id"] = id;
+    doc["method"] = method;
+    JsonArray params = doc.createNestedArray("params");
+    for (size_t i = 0; i < count; ++i) params.add(args[i]);
+    if (doc.overflowed() || measureJson(doc) + 2 > capacity) return 0;
+    size_t n = serializeJson(doc, out, capacity);
+    out[n++] = '\n';
+    out[n] = 0;
+    return n;
+}
+} // namespace
 
-    if (error || checkError(doc)) return false;
-    if (!doc.containsKey("result")) return false;
-
-    mSubscribe.sub_details = String((const char*) doc["result"][0][0][1]);
-    mSubscribe.extranonce1 = String((const char*) doc["result"][1]);
-    mSubscribe.extranonce2_size = doc["result"][2];
-
-    return true;
+size_t Session::subscribe(char *out, size_t cap) const
+{
+    const char *args[] = {"PaperclipNerdMiner/" CURRENT_VERSION};
+    return request(1, "mining.subscribe", args, 1, out, cap);
 }
 
-mining_subscribe init_mining_subscribe(void)
+size_t Session::authorize(const char *user, const char *password, char *out, size_t cap) const
 {
-    mining_subscribe new_mSub;
-
-    new_mSub.extranonce1 = "";
-    new_mSub.extranonce2 = "";
-    new_mSub.extranonce2_size = 0;
-    new_mSub.sub_details = "";
-
-
-    return new_mSub;
+    const char *args[] = {user, password};
+    return request(2, "mining.authorize", args, 2, out, cap);
 }
 
-// STEP 2: Pool server auth (authorize)
-bool tx_mining_auth(WiFiClient& client, const char * user, const char * pass)
+size_t Session::submit(const char *user, const Share &share, char *out, size_t cap)
 {
-    char payload[BUFFER] = {0};
-
-    // Authorize
-    id = getNextId(id);
-    sprintf(payload, "{\"params\": [\"%s\", \"%s\"], \"id\": %u, \"method\": \"mining.authorize\"}\n", 
-      user, pass, id);
-    
-    Serial.printf("[WORKER] ==> Autorize work\n");
-    Serial.print("  Sending  : "); Serial.println(payload);
-    client.print(payload);
-
-    vTaskDelay(200 / portTICK_PERIOD_MS); //Small delay
-
-    //Don't parse here any answer
-    //Miner started to receive mining notifications so better parse all at main thread
-
-    return true;
-}
-
-
-stratum_method parse_mining_method(String line)
-{
-    if(!verifyPayload(&line)) return STRATUM_PARSE_ERROR;
-    Serial.print("  Receiving: "); Serial.println(line);
-    
-    DeserializationError error = deserializeJson(doc, line);
-
-    if (error || checkError(doc)) return STRATUM_PARSE_ERROR;
-
-    if (!doc.containsKey("method")) {
-      // "error":null means success
-      if (doc["error"].isNull())
-        return STRATUM_SUCCESS;
-      else
-        return STRATUM_UNKNOWN;
+    if (!ready() || pendingId || strcmp(share.jobId, job.id)) return 0;
+    char en2[17], time[17], nonce[17];
+    encodeHex(share.extra2.data(), 8, en2);
+    encodeHex(share.time.data(), 8, time);
+    encodeHex(share.nonce.data(), 8, nonce);
+    const char *args[] = {user, share.jobId, en2, time, nonce};
+    size_t n = request(nextId, "mining.submit", args, 5, out, cap);
+    if (n) {
+        pendingId = nextId++;
+        if (nextId < 3) nextId = 3;
     }
-    stratum_method result = STRATUM_UNKNOWN;
+    return n;
+}
 
-    if (strcmp("mining.notify", (const char*) doc["method"]) == 0) {
-        result = MINING_NOTIFY;
-    } else if (strcmp("mining.set_difficulty", (const char*) doc["method"]) == 0) {
-        result = MINING_SET_DIFFICULTY;
+void Session::prepare()
+{
+    if (subscribed && haveJob) search.start(job, extra1, search.nextExtra2(), startNonce);
+}
+
+Event Session::receive(const char *line)
+{
+    StaticJsonDocument<1536> doc;
+    if (deserializeJson(doc, line) || !doc.is<JsonObject>()) return Event::Disconnect;
+    const char *method = stringValue(doc["method"]);
+    if (method) {
+        JsonArrayConst p = doc["params"];
+        if (!strcmp(method, "mining.set_difficulty")) {
+            if (!p[0].is<uint64_t>() || !(difficulty = p[0].as<uint64_t>()))
+                return Event::Disconnect;
+        } else if (!strcmp(method, "mining.notify")) {
+            if (!difficulty || !parseJob(p, job)) return Event::Disconnect;
+            // Vardiff applies on the next notify. An old job keeps its original target.
+            job.target = shareTarget(difficulty);
+            haveJob = true;
+            prepare();
+            return Event::JobReceived;
+        } else if (!strcmp(method, "client.reconnect") || !strcmp(method, "mining.set_extranonce")) {
+            return Event::Disconnect;
+        }
+        return Event::None;
     }
 
-    return result;
-}
-
-bool parse_mining_notify(String line, mining_job& mJob)
-{
-    Serial.println("    Parsing Method [MINING NOTIFY]");
-    if(!verifyPayload(&line)) return false;
-   
-    DeserializationError error = deserializeJson(doc, line);
-
-    if (error) return false;
-    if (!doc.containsKey("params")) return false;
-
-    mJob.job_id = String((const char*) doc["params"][0]);
-    mJob.prev_block_hash = String((const char*) doc["params"][1]);
-    mJob.coinb1 = String((const char*) doc["params"][2]);
-    mJob.coinb2 = String((const char*) doc["params"][3]);
-    mJob.merkle_branch = doc["params"][4];
-    mJob.version = String((const char*) doc["params"][5]);
-    mJob.nbits = String((const char*) doc["params"][6]);
-    mJob.ntime = String((const char*) doc["params"][7]);
-    mJob.clean_jobs = doc["params"][8]; //bool
-
-    #ifdef DEBUG_MINING
-    Serial.print("    job_id: "); Serial.println(mJob.job_id);
-    Serial.print("    prevhash: "); Serial.println(mJob.prev_block_hash);
-    Serial.print("    coinb1: "); Serial.println(mJob.coinb1);
-    Serial.print("    coinb2: "); Serial.println(mJob.coinb2);
-    Serial.print("    merkle_branch size: "); Serial.println(mJob.merkle_branch.size());
-    Serial.print("    version: "); Serial.println(mJob.version);
-    Serial.print("    nbits: "); Serial.println(mJob.nbits);
-    Serial.print("    ntime: "); Serial.println(mJob.ntime);
-    Serial.print("    clean_jobs: "); Serial.println(mJob.clean_jobs);
-    #endif
-    //Check if parameters where correctly received
-    if (checkError(doc)) {
-      Serial.printf("[WORKER] >>>>>>>>> Work aborted\n"); 
-      return false;
+    if (!doc["id"].is<uint32_t>()) return Event::None;
+    uint32_t id = doc["id"];
+    JsonVariantConst result = doc["result"];
+    bool ok = doc["error"].isNull();
+    if (id == 1) {
+        if (subscribed || !ok || !result.is<JsonArrayConst>() || result.size() != 3 ||
+            !result[0].is<JsonArrayConst>() || !result[2].is<unsigned>() ||
+            result[2].as<unsigned>() != 8 || !decodeHex(stringValue(result[1]), extra1.data(), 8))
+            return Event::Disconnect;
+        subscribed = true;
+        prepare();
+    } else if (id == 2) {
+        if (!ok || !result.is<bool>() || !result.as<bool>()) return Event::Disconnect;
+        authorized = true;
+    } else if (pendingId && id == pendingId) {
+        pendingId = 0;
+        return ok && result.is<bool>() && result.as<bool>() ? Event::Accepted : Event::Rejected;
     }
-    return true;
+    return Event::None;
 }
 
-
-bool tx_mining_submit(WiFiClient& client, mining_subscribe mWorker, mining_job mJob, unsigned long nonce, unsigned long &submit_id)
+Event Lines::push(char c, Session &session)
 {
-    char payload[BUFFER] = {0};
-
-    // Submit
-    id = getNextId(id);
-    submit_id = id;
-    sprintf(payload, "{\"id\":%u,\"method\":\"mining.submit\",\"params\":[\"%s\",\"%s\",\"%s\",\"%s\",\"%s\"]}\n",
-        id,
-        mWorker.wName,//"bc1qvv469gmw4zz6qa4u4dsezvrlmqcqszwyfzhgwj", //mWorker.name,
-        mJob.job_id.c_str(),
-        mWorker.extranonce2.c_str(),
-        mJob.ntime.c_str(),
-        String(nonce, HEX).c_str()
-        );
-    Serial.print("  Sending  : "); Serial.print(payload);
-    client.print(payload);
-    //Serial.print("  Receiving: "); Serial.println(client.readStringUntil('\n'));
-
-    return true;
+    if (c == '\n') {
+        if (used && data[used - 1] == '\r') --used;
+        data[used] = 0;
+        bool empty = !used;
+        used = 0;
+        return empty ? Event::None : session.receive(data);
+    }
+    if (!c || used >= sizeof(data) - 1) return Event::Disconnect;
+    data[used++] = c;
+    return Event::None;
 }
-
-bool parse_mining_set_difficulty(String line, double& difficulty)
-{
-    Serial.println("    Parsing Method [SET DIFFICULTY]");
-    if(!verifyPayload(&line)) return false;
-   
-    DeserializationError error = deserializeJson(doc, line);
-
-    if (error) return false;
-    if (!doc.containsKey("params")) return false;
-
-    Serial.print("    difficulty: "); Serial.println((double)doc["params"][0],12);
-    difficulty = (double)doc["params"][0];
-
-    return true;
-}
-
-bool tx_suggest_difficulty(WiFiClient& client, double difficulty)
-{
-    char payload[BUFFER] = {0};
-
-    id = getNextId(id);
-    sprintf(payload, "{\"id\":%d,\"method\":\"mining.suggest_difficulty\",\"params\":[%.10g]}\n", id, difficulty);
-    
-    Serial.print("  Sending  : "); Serial.print(payload);
-    return client.print(payload);
-
-}
-
-
-unsigned long parse_extract_id(const String &line)
-{
-    DeserializationError error = deserializeJson(doc, line);
-    if (error)
-        return 0;
-    
-    if (!doc.containsKey("id"))
-        return 0;
-
-    unsigned long id = doc["id"];
-
-    return id;
-}
+} // namespace xbt

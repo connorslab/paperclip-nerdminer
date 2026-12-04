@@ -4,7 +4,7 @@
 #ifdef OLED_SSD1306_128X64_DISPLAY
 
 #include <U8g2lib.h>
-#include "monitor.h"
+#include "paperclipOled.h"
 
 #ifdef U8X8_HAVE_HW_I2C
 #include <Wire.h>
@@ -17,9 +17,9 @@ void ssd1306_clearScreen(void) {
     u8g2.sendBuffer();
 }
 
-void serialPrint_ssd1306(unsigned long mElapsed) {
-  mining_data data = getMiningData(mElapsed);
-  Serial.printf(">>> Hashrate: %s KH/s | Shares: %s | Best diff: %s\n",
+void serialPrint_ssd1306(const mining_data &data) {
+
+  Serial.printf(">>> Hashrate: %s KH/s | Accepted shares: %s | Best diff: %s\n",
                 data.currentHashRate.c_str(), data.completedShares.c_str(), data.bestDiff.c_str());
 }
 
@@ -41,7 +41,7 @@ void ssd1306Display_Screen1(unsigned long mElapsed) {
 
   // Header
   u8g2.setFont(u8g2_font_6x10_tf);
-  u8g2.drawStr(0, 10, "NERDMINER v2");
+  u8g2.drawStr(0, 10, "Paperclip XBT");
   u8g2.drawHLine(0, 12, 128);
 
   // Hashrate (big)
@@ -53,13 +53,13 @@ void ssd1306Display_Screen1(unsigned long mElapsed) {
   // Bottom line: shares and best diff
   u8g2.drawHLine(0, 50, 128);
   u8g2.setFont(u8g2_font_5x7_tf);
-  String shares = "Shares: " + data.completedShares;
-  String bestDiff = "Best: " + data.bestDiff;
+  String shares = "ACK " + data.completedShares;
+  String bestDiff = "Best " + data.bestDiff;
   u8g2.drawStr(0, 62, shares.c_str());
   u8g2.drawStr(70, 62, bestDiff.c_str());
 
   u8g2.sendBuffer();
-  serialPrint_ssd1306(mElapsed);
+  serialPrint_ssd1306(data);
 }
 
 void ssd1306Display_Screen2(unsigned long mElapsed) {
@@ -68,7 +68,7 @@ void ssd1306Display_Screen2(unsigned long mElapsed) {
   u8g2.clearBuffer();
 
   u8g2.setFont(u8g2_font_6x10_tf);
-  u8g2.drawStr(0, 10, "MINING STATS");
+  u8g2.drawStr(0, 10, "XBT MINING STATS");
   u8g2.drawHLine(0, 12, 128);
 
   u8g2.setFont(u8g2_font_5x7_tf);
@@ -83,35 +83,28 @@ void ssd1306Display_Screen2(unsigned long mElapsed) {
   u8g2.drawStr(0, 56, temp.c_str());
 
   u8g2.sendBuffer();
-  serialPrint_ssd1306(mElapsed);
+  serialPrint_ssd1306(data);
 }
 
 void ssd1306Display_LoadingScreen(void) {
-  Serial.println("Loading...");
-  u8g2.clearBuffer();
-  u8g2.setFont(u8g2_font_helvB18_tf);
-  u8g2.drawStr(10, 30, "NERD");
-  u8g2.drawStr(10, 55, "MINER");
-  u8g2.sendBuffer();
+  paperclip::oledBoot(u8g2, false);
 }
 
 void ssd1306Display_SetupScreen(void) {
-  Serial.println("Setup mode...");
-  u8g2.clearBuffer();
-  u8g2.setFont(u8g2_font_6x10_tf);
-  u8g2.drawStr(20, 20, "SETUP MODE");
-  u8g2.drawStr(5, 35, "Connect to WiFi:");
-  u8g2.drawStr(5, 48, "NerdMinerAP");
-  u8g2.drawStr(5, 61, "MineYourCoins");
-  u8g2.sendBuffer();
+  paperclip::oledSetup(u8g2, false);
 }
 
 void ssd1306Display_DoLedStuff(unsigned long frame) {}
 void ssd1306Display_AnimateCurrentScreen(unsigned long frame) {}
 
+static void showPrice(unsigned long elapsed) {
+  paperclip::oledPrice(u8g2, elapsed, false);
+}
+
 CyclicScreenFunction ssd1306DisplayCyclicScreens[] = {
     ssd1306Display_Screen1,
-    ssd1306Display_Screen2
+    ssd1306Display_Screen2,
+    showPrice
 };
 
 DisplayDriver ssd1306DisplayDriver = {

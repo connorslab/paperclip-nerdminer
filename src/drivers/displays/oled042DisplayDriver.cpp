@@ -4,7 +4,7 @@
 #ifdef OLED_042_DISPLAY
 
 #include <U8g2lib.h>
-#include "monitor.h"
+#include "paperclipOled.h"
 
 #ifdef U8X8_HAVE_HW_SPI
 #include <SPI.h>
@@ -13,32 +13,6 @@
 #include <Wire.h>
 #endif
 
-static uint8_t btc_icon[] = {
-  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 
-  0x00, 0xF0, 0x03, 0x00, 0x00, 0xFE, 0x1F, 0x00, 0x00, 0xFF, 0x3F, 0x00, 
-  0x80, 0xFF, 0x7F, 0x00, 0xC0, 0xFF, 0xFF, 0x00, 0xE0, 0x3F, 0xFF, 0x01, 
-  0xF0, 0x3F, 0xFF, 0x03, 0xF0, 0x0F, 0xFC, 0x03, 0xF0, 0x0F, 0xF8, 0x03, 
-  0xF8, 0xCF, 0xF9, 0x07, 0xF8, 0xCF, 0xF9, 0x07, 0xF8, 0x0F, 0xFC, 0x07, 
-  0xF8, 0x0F, 0xF8, 0x07, 0xF8, 0xCF, 0xF9, 0x07, 0xF8, 0xCF, 0xF9, 0x07, 
-  0xF0, 0x0F, 0xF8, 0x03, 0xF0, 0x0F, 0xFC, 0x03, 0xF0, 0x3F, 0xFF, 0x03, 
-  0xE0, 0x3F, 0xFF, 0x01, 0xC0, 0xFF, 0xFF, 0x00, 0x80, 0xFF, 0x7F, 0x00, 
-  0x00, 0xFF, 0x3F, 0x00, 0x00, 0xFE, 0x1F, 0x00, 0x00, 0xF0, 0x03, 0x00, 
-  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 
-};
-
-static uint8_t setup_icon[] = {
-  0x00, 0x00, 0x00, 0x00, 0x00, 0xE0, 0x01, 0x00, 0x00, 0xE0, 0x01, 0x00, 
-  0x00, 0xF0, 0x03, 0x00, 0xC0, 0xF0, 0xC3, 0x00, 0xE0, 0xF9, 0xE3, 0x01, 
-  0xF0, 0xFF, 0xFF, 0x03, 0xF0, 0xFF, 0xFF, 0x03, 0xE0, 0xFF, 0xFF, 0x01, 
-  0xC0, 0xFF, 0xFF, 0x00, 0xC0, 0xFF, 0xFF, 0x00, 0xE0, 0x1F, 0xFE, 0x00, 
-  0xF8, 0x0F, 0xFC, 0x07, 0xFE, 0x07, 0xF8, 0x1F, 0xFE, 0x07, 0xF8, 0x1F, 
-  0xFE, 0x07, 0xF8, 0x1F, 0xFE, 0x07, 0xF8, 0x1F, 0xF8, 0x0F, 0xFC, 0x07, 
-  0xE0, 0x1F, 0xFE, 0x00, 0xC0, 0xFF, 0xFF, 0x00, 0xC0, 0xFF, 0xFF, 0x00, 
-  0xE0, 0xFF, 0xFF, 0x01, 0xF0, 0xFF, 0xFF, 0x03, 0xF0, 0xFF, 0xFF, 0x03, 
-  0xE0, 0xF9, 0xE3, 0x01, 0xC0, 0xF0, 0xC3, 0x00, 0x00, 0xF0, 0x03, 0x00, 
-  0x00, 0xE0, 0x01, 0x00, 0x00, 0xE0, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 
-};
-
 U8G2_SSD1306_72X40_ER_F_HW_I2C u8g2(U8G2_R0, /* reset=*/ U8X8_PIN_NONE);
 
 void clearScreen(void) {
@@ -46,18 +20,16 @@ void clearScreen(void) {
     u8g2.sendBuffer();
 }
 
-void serialPrint(unsigned long mElapsed) {
-  mining_data data = getMiningData(mElapsed);
+void serialPrint(const mining_data &data) {
+
 
   // Print hashrate to serial
-  Serial.printf(">>> Completed %s share(s), %s Khashes, avg. hashrate %s KH/s\n",
+  Serial.printf(">>> XBT accepted shares: %s, %s Khashes, avg. hashrate %s KH/s\n",
                 data.completedShares.c_str(), data.totalKHashes.c_str(), data.currentHashRate.c_str());
 
   // Print extended data to serial for no display devices
-  Serial.printf(">>> Valid blocks: %s\n", data.valids.c_str());
-  Serial.printf(">>> Block templates: %s\n", data.templates.c_str());
+  Serial.printf(">>> Pool jobs: %s\n", data.templates.c_str());
   Serial.printf(">>> Best difficulty: %s\n", data.bestDiff.c_str());
-  Serial.printf(">>> 32Bit shares: %s\n", data.completedShares.c_str());
   Serial.printf(">>> Temperature: %s\n", data.temp.c_str());
   Serial.printf(">>> Total MHashes: %s\n", data.totalMHashes.c_str());
   Serial.printf(">>> Time mining: %s\n", data.timeMining.c_str());
@@ -90,42 +62,37 @@ void oledDisplay_Screen1(unsigned long mElapsed)
   u8g2.setFont(u8g2_font_helvB18_tf);
   u8g2.drawStr(0, 20, data.currentHashRate.c_str());
   u8g2.setFont(u8g2_font_helvB08_tf);
-  u8g2.drawStr(45, 36, "KH/s");
+  u8g2.drawStr(0, 37, "XBT");
+  u8g2.drawStr(45, 37, "kH/s");
   u8g2.sendBuffer();
 
-  serialPrint(mElapsed);
+  serialPrint(data);
 }
 
 void oledDisplay_Screen2(unsigned long mElapsed)
 {
   mining_data data = getMiningData(mElapsed);
-  char temp[8];
-  sprintf(temp, "%s°c", data.temp.c_str());
+  char temp[18];
+  snprintf(temp, sizeof(temp), "%s C", data.temp.c_str());
 
   u8g2.clearBuffer(); 
   u8g2.setFont(u8g2_font_helvB18_tf);
   u8g2.drawUTF8(0, 20, temp);
+  u8g2.setFont(u8g2_font_5x7_tf);
+  u8g2.drawStr(0, 37, "XBT CHIP TEMP");
   u8g2.sendBuffer();
 
-  serialPrint(mElapsed);
+  serialPrint(data);
 }
 
 void oledDisplay_LoadingScreen(void)
 {
-  Serial.println("Initializing...");
-  u8g2.clearBuffer();
-  u8g2.drawXBMP(20,5,30,30, btc_icon);
-  u8g2.sendBuffer();
+  paperclip::oledBoot(u8g2, true);
 }
 
 void oledDisplay_SetupScreen(void)
 {
-  Serial.println("Setup...");
-  u8g2.clearBuffer();
-  u8g2.drawXBMP(20,0,30,30, setup_icon);
-  u8g2.setFont(u8g2_font_helvB08_tf);
-  u8g2.drawUTF8(20, 38, "Setup");
-  u8g2.sendBuffer();
+  paperclip::oledSetup(u8g2, true);
 }
 
 void oledDisplay_DoLedStuff(unsigned long frame)
@@ -136,7 +103,11 @@ void oledDisplay_AnimateCurrentScreen(unsigned long frame)
 {
 }
 
-CyclicScreenFunction oledDisplayCyclicScreens[] = {oledDisplay_Screen1, oledDisplay_Screen2};
+static void showPrice(unsigned long elapsed) {
+  paperclip::oledPrice(u8g2, elapsed, true);
+}
+
+CyclicScreenFunction oledDisplayCyclicScreens[] = {oledDisplay_Screen1, oledDisplay_Screen2, showPrice};
 
 DisplayDriver oled042DisplayDriver = {
     oledDisplay_Init,
